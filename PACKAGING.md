@@ -58,24 +58,37 @@ $Actual = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($Expected -ne $Actual) { throw "Checksum mismatch" }
 ```
 
-## Local release preparation
+## Offline candidate preparation
 
-Use a clean checkout of the reviewed public commit. The local release helper
-requires Python 3 and an authenticated GitHub CLI. To rebuild the ZIP and check
-the planned operation without uploading anything, use an unused candidate tag
-and the exact commit ID.
+Use a reviewed public commit with all Git objects available locally, Git and
+Python 3. No GitHub CLI, account, network or device is needed. The helper
+checks that the specified commit is the full current HEAD and reads only
+declared package inputs from that commit. Both packaging scripts must match
+the commit. Local edits to payload files and untracked files are ignored.
 
 ```powershell
 $Commit = git rev-parse --verify HEAD
 if ($LASTEXITCODE -ne 0) { throw "Cannot identify the source commit" }
-py -3 scripts\release.py --tag v0.2.1 --target $Commit --dry-run
+py -3 scripts\release.py --target $Commit --dry-run
 ```
 
-The dry run recreates `dist/`, verifies the local checksum and queries GitHub.
-It does not establish that the source or artifact has been approved. The helper
-can replace existing release assets when run without `--dry-run`. Never use it
-to replace a published ZIP or checksum. Give changed bytes a new tag and repeat
-the release review.
+The dry run verifies a temporary ZIP, prints the candidate receipt, and
+discards its output. To keep the candidate, choose a new local directory.
+
+```powershell
+py -3 scripts\release.py --target $Commit --stage-dir ".\candidate-$Commit"
+```
+
+The command creates a new directory containing the ZIP, a SHA-256 checksum
+and `candidate.json`. It refuses existing destinations. The default tag comes
+from the committed SDK version. An explicit `--tag` must match that version.
+Check the exit code and the receipt before using a candidate. Discard any
+partial output from a failed run.
+
+This helper cannot create releases, replace assets or authorize publication.
+Submit the exact source and digest to the separate review process for the
+intended channel. A local candidate still requires independent verification
+and approval. New published bytes require a new version.
 
 ## Windows installation and hardware caveats
 

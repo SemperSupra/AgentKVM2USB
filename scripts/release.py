@@ -1,167 +1,114 @@
 #!/usr/bin/env python3
-"""Build and publish AgentKVM2USB portable assets with the local GitHub CLI."""
+"""Verify a portable candidate offline. Never publish or replace release assets."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import os
+from pathlib import Path
 import re
-import shlex
-import shutil
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
+from zipfile import BadZipFile, ZipFile
 
-PROJECT_NAME = "AgentKVM2USB"
-DEFAULT_REPOSITORY = "SemperSupra/AgentKVM2USB"
-
-
-def repository_root() -> Path:
-    return Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def read_project_version(root: Path) -> str:
-    text = (root / "epiphan_sdk.py").read_text(encoding="utf-8")
-    match = re.search(r'^\s*VERSION\s*=\s*["\']([^"\']+)["\']', text, re.MULTILINE)
-    if not match:
-        raise RuntimeError("Could not find VERSION in epiphan_sdk.py")
-    return match.group(1)
+def git(*args: str) -> bytes:
+    # Do not silently retrieve missing objects in a partial clone.
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+               GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], env=env)
 
 
-def parse_args() -> argparse.Namespace:
-    root = repository_root()
-    default_tag = f"v{read_project_version(root).lstrip('vV')}"
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tag", default=default_tag, help=f"Release tag (default: {default_tag}).")
-    parser.add_argument("--repository", default=DEFAULT_REPOSITORY, help="GitHub repository in owner/name form.")
-    parser.add_argument("--target", default="main", help="Target branch or commit for a newly created tag.")
-    parser.add_argument("--notes-file", type=Path, help="Optional Markdown release-notes file.")
-    parser.add_argument("--draft", action="store_true", help="Create a new release as a draft.")
-    parser.add_argument("--prerelease", action="store_true", help="Create a new release as a prerelease.")
-    parser.add_argument("--skip-build", action="store_true", help="Upload existing artifacts from dist/.")
-    parser.add_argument("--dry-run", action="store_true", help="Build and verify assets, then print release actions without uploading.")
-    return parser.parse_args()
+def read_inputs(source: Path, target: str) -> str:
+    commit = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", commit) or target != commit:
+        raise ValueError("--target must be the full commit ID of the current checkout")
+
+    # Use only ordinary tracked blobs. Ignore untracked files and local edits to
+    # payload files. Both packaging tools must match this commit as well.
+    manifest = {}
+    for entry in git("ls-tree", "-r", "-z", commit).split(b"\0"):
+        if entry:
+            header, name = entry.split(b"\t", 1)
+            mode, kind, oid = header.split()
+            if mode in (b"100644", b"100755") and kind == b"blob":
+                manifest[name] = oid.decode("ascii")
+
+    def blob(name: str) -> bytes:
+        oid = manifest.get(name.encode("ascii"))
+        if not oid:
+            raise ValueError(f"Missing ordinary tracked file: {name}")
+        return git("cat-file", "blob", oid)
+
+    for name in ("scripts/release.py", "scripts/build_portable.py"):
+        tool = ROOT / name
+        if tool.is_symlink() or tool.read_bytes().replace(b"\r\n", b"\n") != blob(name).replace(b"\r\n", b"\n"):
+            raise ValueError("Packaging tools must match the pinned commit")
+
+    import build_portable as builder
+
+    for name in builder.RUNTIME_PYTHON_FILES + builder.ROOT_DATA_FILES + builder.ROOT_DOCUMENTS:
+        (source / name).write_bytes(blob(name))
+    return builder.normalize_version(builder.read_project_version(source))
 
 
-def run(command: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-    print("+ " + shlex.join(command))
-    return subprocess.run(command, check=check, text=True)
+def prepare(target: str, tag: str | None, destination: Path | None) -> dict:
+    with tempfile.TemporaryDirectory() as work:
+        source = Path(work) / "source"
+        source.mkdir()
+        version = read_inputs(source, target)
+        if tag is not None and tag != f"v{version}":
+            raise ValueError("Tag does not match the committed SDK version")
 
+        import build_portable as builder
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def verify_checksum(zip_path: Path, checksum_path: Path) -> None:
-    if not zip_path.is_file() or not checksum_path.is_file():
-        raise FileNotFoundError(f"Missing release artifact or checksum: {zip_path}, {checksum_path}")
-    fields = checksum_path.read_text(encoding="ascii").strip().split()
-    if len(fields) < 2:
-        raise RuntimeError(f"Invalid checksum file: {checksum_path}")
-    expected_hash, expected_name = fields[0].lower(), fields[-1]
-    actual_hash = sha256_file(zip_path)
-    if expected_name != zip_path.name or expected_hash != actual_hash:
-        raise RuntimeError(f"Checksum verification failed for {zip_path.name}")
+        payload = Path(work) / "payload"
+        builder.stage_files(source, payload, version)
+        archive = Path(work) / f"AgentKVM2USB-v{version}-windows-portable.zip"
+        builder.write_reproducible_zip(payload, archive)
+        with ZipFile(archive) as check:
+            if check.testzip() is not None or not check.namelist():
+                raise ValueError("Invalid candidate ZIP")
+        data = archive.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        receipt = {"sourceCommit": target, "tag": f"v{version}", "asset": archive.name,
+                   "sha256": digest, "publicationAuthorized": False}
+        if destination is not None:
+            # mkdir is exclusive. Never remove an existing destination, even
+            # when it is empty. The receipt is written last as completion marker.
+            destination.mkdir(mode=0o700)
+            output = destination / archive.name
+            with output.open("xb") as stream:
+                stream.write(data)
+            if builder.sha256_file(output) != digest:
+                raise ValueError("Staged ZIP digest mismatch")
+            with (destination / (archive.name + ".sha256")).open("xb") as stream:
+                stream.write(f"{digest}  {archive.name}\n".encode("ascii"))
+            with (destination / "candidate.json").open("xb") as stream:
+                stream.write((json.dumps(receipt, sort_keys=True) + "\n").encode("ascii"))
+        return receipt
 
 
 def main() -> int:
-    args = parse_args()
-    root = repository_root()
-    tag = args.tag.strip()
-    if not re.fullmatch(r"v[0-9A-Za-z][0-9A-Za-z._+-]*", tag):
-        raise ValueError("Tag must use the form v<version>, for example v0.2.0")
-    version = tag[1:]
-
-    if args.notes_file and not args.notes_file.is_file():
-        raise FileNotFoundError(f"Release notes file not found: {args.notes_file}")
-
-    if not args.skip_build:
-        run([sys.executable, str(root / "scripts" / "build_portable.py"), "--version", version])
-
-    zip_path = root / "dist" / f"{PROJECT_NAME}-{tag}-windows-portable.zip"
-    checksum_path = zip_path.with_name(zip_path.name + ".sha256")
-    verify_checksum(zip_path, checksum_path)
-
-    gh = shutil.which("gh")
-    if not gh:
-        raise RuntimeError("GitHub CLI 'gh' was not found. Install it and run 'gh auth login'.")
-
-    run([gh, "auth", "status"])
-    release_exists = run(
-        [gh, "release", "view", tag, "--repo", args.repository],
-        check=False,
-    ).returncode == 0
-
-    if args.dry_run:
-        action = "update existing release" if release_exists else "create release"
-        print(f"Dry run: would {action} {args.repository} {tag}.")
-        print(f"Dry run: would upload {zip_path.name} and {checksum_path.name}.")
-        return 0
-
-    if not release_exists:
-        create = [
-            gh,
-            "release",
-            "create",
-            tag,
-            "--repo",
-            args.repository,
-            "--target",
-            args.target,
-            "--title",
-            f"{PROJECT_NAME} {tag}",
-        ]
-        if args.notes_file:
-            create += ["--notes-file", str(args.notes_file.resolve())]
-        else:
-            create += [
-                "--notes",
-                "Windows portable source distribution with local Python dependency bootstrap. See PACKAGING.md for installation and hardware caveats.",
-            ]
-        if args.draft:
-            create.append("--draft")
-        if args.prerelease:
-            create.append("--prerelease")
-        run(create)
-    elif args.notes_file:
-        run(
-            [
-                gh,
-                "release",
-                "edit",
-                tag,
-                "--repo",
-                args.repository,
-                "--notes-file",
-                str(args.notes_file.resolve()),
-            ]
-        )
-
-    run(
-        [
-            gh,
-            "release",
-            "upload",
-            tag,
-            str(zip_path),
-            str(checksum_path),
-            "--repo",
-            args.repository,
-            "--clobber",
-        ]
-    )
-
-    print(f"Published {zip_path.name} and {checksum_path.name} to {args.repository} release {tag}.")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--target", required=True, help="Full 40-character HEAD commit ID.")
+    parser.add_argument("--tag", help="Must match the committed SDK version.")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--dry-run", action="store_true", help="Verify and discard local output.")
+    mode.add_argument("--stage-dir", type=Path, help="New local directory for an unapproved candidate.")
+    args = parser.parse_args()
+    print(json.dumps(prepare(args.target, args.tag, args.stage_dir), sort_keys=True))
     return 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+    except (OSError, RuntimeError, ValueError, BadZipFile, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(1)
