@@ -17,7 +17,8 @@
     "assetPatterns": {
       "portableZip": "AgentKVM2USB-v*-windows-portable.zip",
       "sha256": "AgentKVM2USB-v*-windows-portable.zip.sha256"
-    }
+    },
+    "discoveryOnly": true
   },
   "artifact": {
     "type": "portable-zip",
@@ -44,16 +45,8 @@
       "requiresDependencyBootstrap": true
     },
     "wingetLocal": {
-      "enabled": true,
-      "installerType": "zip",
-      "nestedInstallerType": "portable",
-      "nestedInstallerFiles": [
-        {
-          "relativeFilePath": "Run-AgentKVM2USB.cmd",
-          "portableCommandAlias": "AgentKVM2USB"
-        }
-      ],
-      "requiresDependencyBootstrap": true
+      "enabled": false,
+      "reason": "The current ZIP uses a CMD entry point. Requalify with a supported executable before enabling WinGet."
     },
     "wingetOfficial": false,
     "portableApps": false
