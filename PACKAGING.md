@@ -58,38 +58,24 @@ $Actual = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($Expected -ne $Actual) { throw "Checksum mismatch" }
 ```
 
-## Local release
+## Local release preparation
 
-Prerequisites:
-
-1. Python 3.
-2. GitHub CLI (`gh`) authenticated with permission to update releases in
-   `SemperSupra/AgentKVM2USB`.
-3. A clean, reviewed commit at the intended release target.
-
-Create or update a release and upload both assets:
+Use a clean checkout of the reviewed public commit. The local release helper
+requires Python 3 and an authenticated GitHub CLI. To rebuild the ZIP and check
+the planned operation without uploading anything, use an unused candidate tag
+and the exact commit ID.
 
 ```powershell
-py -3 scripts\release.py --tag v0.2.0
+$Commit = git rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw "Cannot identify the source commit" }
+py -3 scripts\release.py --tag v0.2.1 --target $Commit --dry-run
 ```
 
-The release script:
-
-1. Rebuilds the portable artifact from a clean `dist/` directory.
-2. Verifies the generated checksum locally.
-3. Runs `gh auth status`.
-4. Creates the release if it does not exist, or reuses the existing release.
-5. Uploads the ZIP and `.sha256` with `gh release upload --clobber`.
-
-Optional examples:
-
-```powershell
-py -3 scripts\release.py --tag v0.2.0 --dry-run
-py -3 scripts\release.py --tag v0.2.1 --target main --notes-file RELEASE_NOTES.md
-py -3 scripts\release.py --tag v0.2.1 --skip-build
-```
-
-No GitHub-hosted runner is used for artifact creation or release publication.
+The dry run recreates `dist/`, verifies the local checksum and queries GitHub.
+It does not establish that the source or artifact has been approved. The helper
+can replace existing release assets when run without `--dry-run`. Never use it
+to replace a published ZIP or checksum. Give changed bytes a new tag and repeat
+the release review.
 
 ## Windows installation and hardware caveats
 
@@ -108,22 +94,28 @@ the package.
 
 ## Package Foundry integration
 
-`.package-foundry/package.json` declares the latest GitHub Release as the source of
-truth and matches these assets:
+The latest GitHub Release is a discovery hint. The patterns in
+`.package-foundry/package.json` identify candidate files.
 
 ```text
 AgentKVM2USB-v*-windows-portable.zip
 AgentKVM2USB-v*-windows-portable.zip.sha256
 ```
 
-The portable ZIP can be wrapped for the private/public deployment points as:
+| Route | Current handling |
+| --- | --- |
+| Latest release | Discovery only |
+| Scoop | Candidate with dependency bootstrap |
+| Chocolatey | Candidate with dependency bootstrap |
+| Local WinGet | Disabled |
+| Official WinGet | Disabled |
 
-- Scoop portable package with `Run-AgentKVM2USB.cmd` as the command alias.
-- Chocolatey portable package with a local dependency-bootstrap step.
-- Local Winget ZIP/portable metadata where the deployment point supports the
-  generated bootstrap requirement.
+Both candidate clients require the separate dependency installation step.
+The current ZIP launches through `Run-AgentKVM2USB.cmd`. WinGet validation
+rejected that nested file type. Reconsider local WinGet only after a supported
+launcher passes native validation. Community publication remains disabled.
 
-The metadata explicitly disables official Winget submission, Chocolatey Community
-publication, official Scoop bucket publication, and PortableApps.com publication.
-Deployment-point automation should resolve the latest release asset URL, read the
-sibling checksum, and generate only organization-controlled metadata.
+Before generating distribution metadata, verify the approved public source
+commit, release tag, exact asset name and SHA-256 against the reviewed decision
+for that channel and client. A sibling checksum alone cannot authorize delivery.
+Stop if any evidence is missing or differs.
