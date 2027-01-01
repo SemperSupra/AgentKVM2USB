@@ -29,6 +29,10 @@ and #16 and their PRs #13, #15, and #17 above.
 
 ## Current Artifact Model
 
+The current release helper prepares offline candidates from a full local
+commit ID. It has no upload or publication mode. See [PACKAGING.md](PACKAGING.md)
+for staging and the current client eligibility table.
+
 The public release artifact is a portable Windows ZIP, not a frozen executable.
 This keeps Python, PySide6, OpenCV, `hidapi`, `pygrabber`, DirectShow, UVC, and
 HID behavior visible and debuggable for humans and automation.
@@ -112,7 +116,7 @@ Validated locally:
 - `python -m json.tool .package-foundry\package.json`
 - `python scripts\build_portable.py`
 - `python hardware_probe.py --capture`
-- release script dry-run and release upload path
+- historical release helper dry run and upload path (superseded by offline preparation)
 - portable dependency installer in an extracted path containing spaces
 - hardware HID/UVC enumeration and frame capture
 

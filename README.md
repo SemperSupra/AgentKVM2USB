@@ -19,17 +19,16 @@ GUI, utilities, requirements, documentation, and local dependency/launch helpers
 The archive intentionally uses the host Python installation rather than bundling an
 untested hardware-access executable.
 
-After extracting a release asset:
+For a reviewed release, verify the ZIP against the approved digest before
+extracting it. Then run `Install-Dependencies.cmd` to prepare a local `.venv`
+and `Run-AgentKVM2USB.cmd` to start the GUI.
 
-1. Run `Install-Dependencies.cmd` to create a local `.venv` and install dependencies.
-2. Run `Run-AgentKVM2USB.cmd` to start the GUI.
-3. Verify the ZIP against its sibling `.sha256` release asset before extraction.
-
-Maintainers can build and publish the assets locally without GitHub Actions:
+Maintainers can verify a local candidate offline. This command publishes nothing.
 
 ```powershell
-py -3 scripts\build_portable.py
-py -3 scripts\release.py --tag v0.2.0
+$Commit = git rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0) { throw "Cannot identify the source commit" }
+py -3 scripts\release.py --target $Commit --dry-run
 ```
 
 See [PACKAGING.md](PACKAGING.md) for the complete build, release, checksum, hardware,

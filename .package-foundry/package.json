@@ -59,8 +59,8 @@
   },
   "commands": {
     "build": "py -3 scripts/build_portable.py",
-    "release": "py -3 scripts/release.py --tag v0.2.0",
-    "releaseDryRun": "py -3 scripts/release.py --tag v0.2.0 --dry-run"
+    "releaseDryRun": "py -3 scripts/release.py --target <full-commit-id> --dry-run",
+    "stageCandidate": "py -3 scripts/release.py --target <full-commit-id> --stage-dir <new-directory>"
   },
   "artifacts": [
     "dist/AgentKVM2USB-v*-windows-portable.zip",
